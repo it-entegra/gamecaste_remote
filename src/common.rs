@@ -2740,6 +2740,10 @@ pub fn apply_gamecaste_builtin_config() {
     // tray in the player's session on every incoming connection.
     if !gamecaste_is_admin_edition() {
         overwrite.insert(keys::OPTION_HIDE_TRAY.to_owned(), "Y".into());
+        // Nor is the player told about a connection, so the PC's sound (games,
+        // voice chats) must not reach the admin; Connection::audio_enabled
+        // enforces it whatever the options say.
+        overwrite.insert(keys::OPTION_ENABLE_AUDIO.to_owned(), "N".into());
     }
     read_custom_client_advanced_settings(
         serde_json::Value::Object(overwrite),

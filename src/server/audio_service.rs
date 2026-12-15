@@ -398,6 +398,11 @@ mod cpal_impl {
 
     #[cfg(windows)]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
+        // GameCaste club host: the default microphone only, never the loopback of
+        // what the PC plays, nor an input picked by name, which may name an output.
+        if !crate::common::gamecaste_is_admin_edition() {
+            return get_audio_input("");
+        }
         let audio_input = super::get_audio_input();
         if !audio_input.is_empty() {
             return get_audio_input(&audio_input);

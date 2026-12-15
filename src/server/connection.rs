@@ -2361,6 +2361,12 @@ impl Connection {
     }
 
     fn audio_enabled(&self) -> bool {
+        // GameCaste club host: no sound unless the player accepted a voice call, and
+        // then the audio service captures the microphone only. Neither the options,
+        // the access mode nor the server's control permissions can turn it on.
+        if !crate::common::gamecaste_is_admin_edition() {
+            return self.voice_calling && !self.disable_audio;
+        }
         self.audio && !self.disable_audio
     }
 
