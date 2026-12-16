@@ -1,10 +1,12 @@
+use super::voice_call;
 use hbb_common::{
     config::{self, Config},
     log,
     tokio::{
         self,
         io::{AsyncReadExt, AsyncWriteExt},
-        time::{sleep, timeout, Duration},
+        sync::mpsc::UnboundedReceiver,
+        time::{sleep, Duration},
     },
 };
 #[cfg(windows)]
@@ -20,7 +22,8 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const PIPE_SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)";
 
 /// `\\.\pipe\<app name>`, newline-delimited JSON: `{"cmd":"status"}` is answered
-/// with `{"type":"status","id","version","online","server"}`.
+/// with `{"type":"status","id","version","online","server"}`. The shell also
+/// subscribes here to voice call requests and answers them (`voice_call`).
 pub async fn serve() {
     let path = format!(r"\\.\pipe\{}", crate::get_app_name());
     let mut endpoint = Endpoint::new(path.clone());
@@ -59,12 +62,34 @@ pub async fn serve() {
 }
 
 async fn handle(mut connection: Connection) {
+    let mut events = None;
+    serve_lines(&mut connection, &mut events).await;
+    if let Some(events) = events.take() {
+        drop(events);
+        voice_call::unsubscribed();
+    }
+}
+
+async fn serve_lines(
+    connection: &mut Connection,
+    events: &mut Option<UnboundedReceiver<Value>>,
+) {
     let mut line = Vec::new();
     let mut buffer = [0u8; 512];
     loop {
-        let read = match timeout(IDLE_TIMEOUT, connection.read(&mut buffer)).await {
-            Ok(Ok(read)) if read > 0 => read,
-            _ => return,
+        let read = tokio::select! {
+            read = connection.read(&mut buffer) => match read {
+                Ok(read) if read > 0 => read,
+                _ => return,
+            },
+            // A subscriber may wait for events as long as it likes.
+            _ = sleep(IDLE_TIMEOUT), if events.is_none() => return,
+            Some(event) = next_event(events) => {
+                if write_line(connection, &event).await.is_err() {
+                    return;
+                }
+                continue;
+            }
         };
         for &byte in &buffer[..read] {
             if byte != b'\n' {
@@ -74,10 +99,8 @@ async fn handle(mut connection: Connection) {
                 line.push(byte);
                 continue;
             }
-            if is_status_request(&line) {
-                let mut reply = status().to_string().into_bytes();
-                reply.push(b'\n');
-                if connection.write_all(&reply).await.is_err() {
+            if let Some(reply) = reply(&line, events) {
+                if write_line(connection, &reply).await.is_err() {
                     return;
                 }
             }
@@ -86,10 +109,51 @@ async fn handle(mut connection: Connection) {
     }
 }
 
-fn is_status_request(line: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(line)
-        .ok()
-        .map_or(false, |request| request["cmd"].as_str() == Some("status"))
+async fn next_event(events: &mut Option<UnboundedReceiver<Value>>) -> Option<Value> {
+    match events {
+        Some(events) => events.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn write_line(connection: &mut Connection, value: &Value) -> std::io::Result<()> {
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    connection.write_all(&line).await
+}
+
+fn reply(line: &[u8], events: &mut Option<UnboundedReceiver<Value>>) -> Option<Value> {
+    let request = serde_json::from_slice::<Value>(line).ok()?;
+    let cmd = request["cmd"].as_str()?;
+    match cmd {
+        "status" => Some(status()),
+        "subscribe" => {
+            if events.is_none() {
+                *events = Some(voice_call::subscribe());
+            }
+            Some(json!({"type": "subscribed"}))
+        }
+        "voice_call_answer" | "voice_call_end" => {
+            let ok = match request["call"].as_u64() {
+                Some(call) if cmd == "voice_call_answer" => {
+                    voice_call::answer(call, request["accept"].as_bool() == Some(true))
+                }
+                Some(call) => voice_call::end(call),
+                None => false,
+            };
+            let mut result = json!({
+                "type": "result",
+                "cmd": cmd,
+                "call": request["call"],
+                "ok": ok,
+            });
+            if !ok {
+                result["error"] = "no_such_call".into();
+            }
+            Some(result)
+        }
+        _ => None,
+    }
 }
 
 fn status() -> Value {

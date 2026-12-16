@@ -2,6 +2,7 @@ mod remote_config;
 mod remote_id;
 mod session;
 mod status_pipe;
+pub mod voice_call;
 
 use hbb_common::{
     flexi_logger::{

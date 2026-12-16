@@ -1166,6 +1166,15 @@ impl Connection {
                                 conn.send_remote_printing_disallowed().await;
                             }
                         }
+                        // The player's answer from the GameCaste shell, see gamecaste::voice_call.
+                        ipc::Data::VoiceCallResponse(accepted) => {
+                            conn.handle_voice_call(accepted).await;
+                        }
+                        ipc::Data::CloseVoiceCall(_reason) => {
+                            conn.close_voice_call().await;
+                            let msg = new_voice_call_request(false);
+                            conn.send(msg).await;
+                        }
                         _ => {}
                     }
                 }
@@ -1263,6 +1272,9 @@ impl Connection {
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
+                    // GameCaste club host: the player answers a voice call request alone.
+                    MessageInput::Mouse(_) | MessageInput::Key(_) | MessageInput::Pointer(_)
+                        if crate::gamecaste::voice_call::blocks_input() => {}
                     MessageInput::Mouse(mouse_input) => {
                         handle_mouse(
                             &mouse_input.msg,
@@ -2368,6 +2380,21 @@ impl Connection {
             return self.voice_calling && !self.disable_audio;
         }
         self.audio && !self.disable_audio
+    }
+
+    // GameCaste club host: a remote session subscribed no audio at login, as
+    // audio_enabled() follows the voice call, so the call turns it on and off.
+    fn sync_gamecaste_call_audio(&self) {
+        if crate::common::gamecaste_is_admin_edition() || !self.is_remote() {
+            return;
+        }
+        if let Some(s) = self.server.upgrade() {
+            s.write().unwrap().subscribe(
+                super::audio_service::NAME,
+                self.inner.clone(),
+                self.audio_enabled(),
+            );
+        }
     }
 
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -4112,6 +4139,12 @@ impl Connection {
                         );
                         // Notify the connection manager.
                         self.send_to_cm(Data::VoiceCallIncoming);
+                        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                        crate::gamecaste::voice_call::on_request(
+                            self.inner.id(),
+                            &self.lr.my_name,
+                            &self.tx_from_authed,
+                        );
                     } else {
                         self.close_voice_call().await;
                     }
@@ -4913,6 +4946,9 @@ impl Connection {
                     );
                 }
             }
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            crate::gamecaste::voice_call::on_answer(self.inner.id(), accepted);
+            self.sync_gamecaste_call_audio();
         } else {
             log::warn!("Possible a voice call attack.");
         }
@@ -4930,6 +4966,9 @@ impl Connection {
                     .subscribe(super::audio_service::NAME, self.inner.clone(), false);
             }
         }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::gamecaste::voice_call::on_ended(self.inner.id(), "ended_by_admin");
+        self.sync_gamecaste_call_audio();
     }
 
     async fn update_options(&mut self, o: &OptionMessage) {
@@ -5326,6 +5365,8 @@ impl Connection {
         // We can add a (Vec<conn_id>, input device) to avoid this.
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        crate::gamecaste::voice_call::on_ended(self.inner.id(), "disconnected");
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
         if lock
             && self.lock_after_session_end
