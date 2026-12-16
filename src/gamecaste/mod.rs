@@ -1,3 +1,6 @@
+// Driven by the Flutter UI only.
+#[cfg_attr(not(feature = "flutter"), allow(dead_code))]
+pub mod admin_update;
 mod remote_config;
 mod remote_id;
 mod session;

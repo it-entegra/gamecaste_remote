@@ -1614,6 +1614,14 @@ class RustdeskImpl {
     throw UnimplementedError("mainUpdateMe");
   }
 
+  String mainGamecasteUpdateVersion({dynamic hint}) {
+    return '';
+  }
+
+  String mainGamecasteInstallUpdate({dynamic hint}) {
+    return '';
+  }
+
   Future<void> setCurSessionId({required UuidValue sessionId, dynamic hint}) {
     throw UnimplementedError("setCurSessionId");
   }

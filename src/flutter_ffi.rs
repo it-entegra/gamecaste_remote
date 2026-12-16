@@ -2445,6 +2445,29 @@ pub fn main_update_me() -> SyncReturn<bool> {
     SyncReturn(true)
 }
 
+/// GameCaste admin edition: starts the update check once and returns the version a
+/// verified update is ready for, or empty.
+pub fn main_gamecaste_update_version() -> SyncReturn<String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let version = {
+        crate::gamecaste::admin_update::start();
+        crate::gamecaste::admin_update::ready_version()
+    };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let version = String::new();
+    SyncReturn(version)
+}
+
+/// GameCaste admin edition: installs the ready update; returns what to tell the
+/// admin when it cannot start, else empty.
+pub fn main_gamecaste_install_update() -> SyncReturn<String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let error = crate::gamecaste::admin_update::install();
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let error = String::new();
+    SyncReturn(error)
+}
+
 pub fn set_cur_session_id(session_id: SessionID) {
     if let Some(session) = sessions::get_session_by_session_id(&session_id) {
         set_cur_session_id_(session_id, &session.get_keyboard_mode())
