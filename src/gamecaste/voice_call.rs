@@ -1,6 +1,8 @@
 use crate::ipc::Data;
+use base::message_proto::{Message, MessageBox};
 use hbb_common::{
     log,
+    protobuf::Message as _,
     tokio::{
         self,
         sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
@@ -19,6 +21,9 @@ use std::{
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 // A peer sets the pace of requests.
 const LOG_INTERVAL: Duration = Duration::from_secs(10);
+// No shell is listening (the technician mode, say) or another admin is talking.
+const CANNOT_CALL: &str = "На этом ПК сейчас нельзя позвонить";
+const NO_MICROPHONE: &str = "Игрок ответил, но на этом ПК не найден микрофон";
 
 struct Call {
     id: u64,
@@ -29,6 +34,8 @@ struct Call {
     // The answer handed to the connection; None while the player is asked.
     answer: Option<bool>,
     active: bool,
+    // The device the audio service captures, for the shell to show.
+    mic: Option<String>,
     // Why this side ended the call, reported once the connection has ended it.
     end_reason: Option<&'static str>,
 }
@@ -56,6 +63,7 @@ pub fn on_request(conn_id: i32, admin: &str, to_conn: &UnboundedSender<Data>) {
                 current.conn_id
             );
             to_conn.send(Data::VoiceCallResponse(false)).ok();
+            notify_admin(to_conn, CANNOT_CALL);
         }
         return;
     }
@@ -67,6 +75,7 @@ pub fn on_request(conn_id: i32, admin: &str, to_conn: &UnboundedSender<Data>) {
             conn_id
         );
         to_conn.send(Data::VoiceCallResponse(false)).ok();
+        notify_admin(to_conn, CANNOT_CALL);
         return;
     }
     let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
@@ -79,6 +88,7 @@ pub fn on_request(conn_id: i32, admin: &str, to_conn: &UnboundedSender<Data>) {
         to_conn: to_conn.clone(),
         answer: None,
         active: false,
+        mic: None,
         end_reason: None,
     };
     broadcast(request_event(&request));
@@ -100,6 +110,12 @@ pub fn on_request(conn_id: i32, admin: &str, to_conn: &UnboundedSender<Data>) {
 /// The connection answered the request, as told from here or by its connection
 /// manager.
 pub fn on_answer(conn_id: i32, accepted: bool) {
+    // The club host's audio service opens the default input device.
+    let mic = if accepted {
+        crate::get_default_sound_input()
+    } else {
+        None
+    };
     let mut call = CALL.lock().unwrap();
     if call.as_ref().map_or(true, |c| c.conn_id != conn_id) {
         return;
@@ -111,11 +127,17 @@ pub fn on_answer(conn_id: i32, accepted: bool) {
     if let Some(current) = call.as_mut() {
         current.answer = Some(true);
         current.active = true;
+        current.mic = mic;
         // Whatever this side asked for before, the call is on now and the player
         // must be able to end it.
         current.end_reason = None;
-        log::info!("Voice call {} with #{} started", current.id, conn_id);
-        broadcast(json!({"type": "event", "event": "voice_call_started", "call": current.id}));
+        log::info!(
+            "Voice call {} with #{} started on {:?}",
+            current.id,
+            conn_id,
+            current.mic
+        );
+        broadcast(started_event(current));
     }
 }
 
@@ -151,7 +173,11 @@ pub fn answer(id: u64, accept: bool) -> bool {
     } else if !accept {
         current.end_reason = Some("declined");
     }
+    let to_conn = current.to_conn.clone();
     tell(&mut call, Data::VoiceCallResponse(accept));
+    if no_microphone {
+        notify_admin(&to_conn, NO_MICROPHONE);
+    }
     true
 }
 
@@ -184,8 +210,7 @@ pub fn subscribe() -> UnboundedReceiver<Value> {
     let call = CALL.lock().unwrap();
     if let Some(current) = call.as_ref() {
         if current.active {
-            tx.send(json!({"type": "event", "event": "voice_call_started", "call": current.id}))
-                .ok();
+            tx.send(started_event(current)).ok();
         } else if current.answer.is_none() {
             tx.send(request_event(current)).ok();
         }
@@ -264,6 +289,32 @@ fn request_event(call: &Call) -> Value {
         "admin": call.admin,
         "timeout": ANSWER_TIMEOUT.saturating_sub(call.requested_at.elapsed()).as_secs(),
     })
+}
+
+// Shown to the admin as is: their client has no translation for it, and the
+// clubs are Russian-speaking.
+fn notify_admin(to_conn: &UnboundedSender<Data>, text: &str) {
+    let mut msg = Message::new();
+    msg.set_message_box(MessageBox {
+        msgtype: "custom-nook-nocancel-hasclose".to_owned(),
+        title: "Voice call".to_owned(),
+        text: text.to_owned(),
+        ..Default::default()
+    });
+    match msg.write_to_bytes() {
+        Ok(bytes) => {
+            to_conn.send(Data::RawMessage(bytes)).ok();
+        }
+        Err(err) => log::error!("Failed to encode the voice call notice: {}", err),
+    }
+}
+
+fn started_event(call: &Call) -> Value {
+    let mut event = json!({"type": "event", "event": "voice_call_started", "call": call.id});
+    if let Some(mic) = &call.mic {
+        event["mic"] = mic.as_str().into();
+    }
+    event
 }
 
 fn broadcast(event: Value) {

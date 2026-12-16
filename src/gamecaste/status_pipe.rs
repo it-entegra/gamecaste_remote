@@ -6,7 +6,7 @@ use hbb_common::{
         self,
         io::{AsyncReadExt, AsyncWriteExt},
         sync::mpsc::UnboundedReceiver,
-        time::{sleep, Duration},
+        time::{sleep, timeout, Duration},
     },
 };
 #[cfg(windows)]
@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 
 const MAX_LINE: usize = 4096;
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+// A reader that stops reading is dropped rather than left behind; for the shell
+// that ends any call, the safe side.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 // SYSTEM, administrators and the account that created the pipe. The shell
 // queries as an administrator; the reply carries no secrets either way.
 #[cfg(windows)]
@@ -119,7 +122,9 @@ async fn next_event(events: &mut Option<UnboundedReceiver<Value>>) -> Option<Val
 async fn write_line(connection: &mut Connection, value: &Value) -> std::io::Result<()> {
     let mut line = value.to_string().into_bytes();
     line.push(b'\n');
-    connection.write_all(&line).await
+    timeout(WRITE_TIMEOUT, connection.write_all(&line))
+        .await
+        .unwrap_or_else(|_| Err(std::io::ErrorKind::TimedOut.into()))
 }
 
 fn reply(line: &[u8], events: &mut Option<UnboundedReceiver<Value>>) -> Option<Value> {
@@ -129,6 +134,13 @@ fn reply(line: &[u8], events: &mut Option<UnboundedReceiver<Value>>) -> Option<V
         "status" => Some(status()),
         "subscribe" => {
             if events.is_none() {
+                hbb_common::throttled_log!(
+                    Duration::from_secs(60),
+                    info,
+                    "Voice call subscriber from {} {}",
+                    request["from"],
+                    request["version"]
+                );
                 *events = Some(voice_call::subscribe());
             }
             Some(json!({"type": "subscribed"}))

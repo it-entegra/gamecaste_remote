@@ -1166,7 +1166,8 @@ impl Connection {
                                 conn.send_remote_printing_disallowed().await;
                             }
                         }
-                        // The player's answer from the GameCaste shell, see gamecaste::voice_call.
+                        // From gamecaste::voice_call: the player's answer, given in the
+                        // GameCaste shell, and the admin's notice of a call that cannot start.
                         ipc::Data::VoiceCallResponse(accepted) => {
                             conn.handle_voice_call(accepted).await;
                         }
@@ -1174,6 +1175,9 @@ impl Connection {
                             conn.close_voice_call().await;
                             let msg = new_voice_call_request(false);
                             conn.send(msg).await;
+                        }
+                        ipc::Data::RawMessage(bytes) => {
+                            allow_err!(conn.stream.send_raw(bytes).await);
                         }
                         _ => {}
                     }
